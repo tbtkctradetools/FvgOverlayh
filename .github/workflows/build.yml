@@ -1,0 +1,69 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Find project (folder or .zip anywhere in repo)
+        run: |
+          set -eo pipefail
+          PROJ=""
+
+          # 1) Normal folder: settings.gradle already in the repo
+          F=$(find . -path ./.git -prune -o \( -name settings.gradle -o -name settings.gradle.kts \) -print | head -n1)
+          if [ -n "$F" ]; then
+            PROJ=$(cd "$(dirname "$F")" && pwd)
+            echo "Found project folder: $PROJ"
+          fi
+
+          # 2) Otherwise look inside every .zip in the repo
+          if [ -z "$PROJ" ]; then
+            while IFS= read -r -d '' Z; do
+              echo "Checking zip: $Z"
+              OUT="$RUNNER_TEMP/proj_$(basename "$Z" .zip)"
+              rm -rf "$OUT" && mkdir -p "$OUT"
+              unzip -q -o "$Z" -d "$OUT" || continue
+              S=$(find "$OUT" \( -name settings.gradle -o -name settings.gradle.kts \) | head -n1)
+              if [ -n "$S" ]; then
+                PROJ=$(cd "$(dirname "$S")" && pwd)
+                echo "Found project in zip: $PROJ"
+                break
+              fi
+            done < <(find . -path ./.git -prune -o -type f -iname '*.zip' -print0)
+          fi
+
+          if [ -z "$PROJ" ]; then
+            echo "ERROR: no settings.gradle found in repo or in any .zip"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+          echo "--- project files ---"
+          ls -la "$PROJ"
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Carrom-APK
+          path: ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
